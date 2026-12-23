@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bó hoa chữ</title>
+<meta name="claude:search" content="Bó hoa 3D ghép từ hàng trăm nghìn chữ cái trên nền đen; mỗi lần mở là một bó ngẫu nhiên từ tám loại hoa, phối màu và chia vai theo nguyên tắc cắm hoa, với bướm, máy bay hoặc đom đóm bay quanh. Người xem kéo để xoay, cuộn hoặc chụm để phóng to đến khi đọc được từng chữ, và bấm nút để xem hoa nở lại hoặc đổi bó khác. Interactive WebGL particle flower bouquet made of letters.">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:#04050c;color:#f3e6ec;font:16px/1.4 "Segoe UI",system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline-offset:-3px}
+canvas:active{cursor:grabbing}
+header{position:fixed;left:20px;top:16px;pointer-events:none}
+h1{margin:0;font-size:20px;font-weight:600;color:#f28bb5}
+h1,p{text-shadow:0 0 6px #04050c,0 0 3px #04050c}
+#again{background:#3a2432;color:#ffd9e8}
+#again:hover{background:#553247}
+p{margin:0;font-size:14px;color:#c9bac6;font-variant-numeric:tabular-nums}
+footer{position:fixed;inset:auto 20px 18px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;pointer-events:none}
+button{pointer-events:auto;min-height:44px;padding:0 20px;border:0;border-radius:22px;background:#d8619a;color:#1b0410;font-family:inherit;font-size:16px;font-weight:600;cursor:pointer}
+button:hover{background:#ec7bb0}
+:focus-visible{outline:2px solid #59bdf5;outline-offset:3px}
+#err{position:fixed;inset:0;margin:auto;height:max-content;padding:24px;text-align:center;font-size:17px;color:#f3e6ec}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" aria-label="Bó hoa 3D ghép từ chữ cái. Phím mũi tên để xoay, + và - để phóng to thu nhỏ, R để nở lại, N để đổi bó khác."></canvas>
+<header><h1>Bó hoa chữ</h1><p id="about">Đang xếp chữ…</p><p id="stat"></p></header>
+<footer><p>Kéo để xoay, cuộn hoặc chụm để phóng to</p><span><button id="again">Nở lại</button> <button id="other">Bó khác</button></span></footer>
+<p id="err" hidden>Trình duyệt này không hỗ trợ WebGL2 nên không hiển thị được bó hoa.</p>
+
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+precision highp float;
+precision highp int;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aStart;   // nơi hạt xuất phát trước khi bay vào chỗ
+layout(location=2) in vec2 aDS;      // delay, size
+layout(location=3) in vec4 aCol;     // rgb, a = chỉ số chữ trong atlas
+layout(location=4) in vec4 aNor;     // xyz, w = có nền che phía sau hay không
+uniform mat4 uVP;
+uniform vec3 uEye, uLight;
+uniform float uT, uTime, uPx, uMaxPt;
+uniform int uMode, uPass;            // mode 0 bó hoa, 1 bướm, 2 bụi bay theo sau, 3 máy bay, 4 đom đóm, 5 ánh lấp lánh; pass 0 nền, 1 chữ
+out vec3 vCol;
+flat out float vGlyph, vPt;
+
+vec3 path(float t, float b){
+  float k = smoothstep(0., 4.6, b);
+  float r = mix(.55, 1.5, smoothstep(0., .6, k)) + .1*sin(t*1.3);
+  float y = mix(-1.3, .3 + .55*sin(t*.45), k) + .06*sin(t*3.1);
+  return vec3(sin(t*.9)*r, y, cos(t*.9)*r);
+}
+void main(){
+  vec3 p, n = aNor.xyz, col = aCol.rgb;
+  float size = aDS.y, back = aNor.w;
+  bool hide = false;
+  if(uMode == 0){
+    float k = clamp((uT - aDS.x)/1.1, 0., 1.);
+    float e = 1. - pow(1. - k, 3.);
+    hide = k <= 0.;
+    p = mix(aStart, aPos, e);
+    float a = (1. - e)*1.6, c = cos(a), s = sin(a);
+    p.xz = mat2(c, -s, s, c)*p.xz;
+    size *= mix(.45, 1., e);
+    col = mix(vec3(.95,.85,.92), col, smoothstep(.2, .9, e));
+    if(e < .985) back = 0.;
+    // chừng 1% số chữ trên hoa thỉnh thoảng loé sáng
+    uint x = uint(gl_VertexID)*2654435761u; x = (x ^ (x >> 15))*2246822519u; x ^= x >> 13;
+    float h = float(x >> 16)/65536., g = float(x & 65535u)/65536.;
+    if(h < .01 && aPos.y > .2){ float w = pow(max(sin(uTime*(1. + 1.5*g) + g*400.), 0.), 16.); col = mix(col, vec3(1.5), w*.85); size *= 1. + w*.4; }
+  } else if(uMode == 1 || uMode == 3){
+    vec3 o = path(uTime, uT), f = normalize(path(uTime + .06, uT) - o);
+    bool plane = uMode == 3;
+    vec3 up = normalize(vec3(0,.5,0) + normalize(vec3(o.x,0,o.z))*(plane ? .45 : .9));
+    vec3 r = normalize(cross(f, up)); up = cross(r, f);
+    float a = plane ? 0. : .25 + .85*sin(uTime*11.), c = cos(a), s = sin(a);
+    vec3 q = vec3(aPos.x*c, aPos.y + abs(aPos.x)*s, aPos.z);
+    p = o + r*q.x + up*q.y + f*q.z;
+    n = plane ? normalize(r*n.x + up*n.y + f*n.z) : normalize(up*c - r*sign(aPos.x)*s);
+  } else if(uMode == 5){
+    float w = pow(max(sin(uTime*(.7 + aDS.x) + aDS.x*90.), 0.), 10.)*smoothstep(4.6, 5.6, uT);
+    p = aPos + normalize(uEye - aPos)*.03; size *= .4 + .6*w; col *= w; hide = w < .01;
+  } else if(uMode == 4){
+    float id = aDS.x, k = smoothstep(0., 4., uT - id*1.5);
+    float a = id*6.283 + uTime*(.12 + .25*aStart.x)*(aStart.y > .5 ? 1. : -1.);
+    float r = mix(.5, 1.2 + .5*aStart.y, k) + .1*sin(uTime*.9 + id*30.);
+    p = vec3(sin(a)*r, mix(-1.3, -.9 + 2.1*aStart.z, k) + .12*sin(uTime*1.3 + id*50.), cos(a)*r) + aPos;
+    col *= .12 + .88*pow(.5 + .5*sin(uTime*2.2 + id*90.), 2.);
+  } else {
+    float life = 2.4, age = fract(uTime/life + aDS.x)*life;
+    p = path(uTime - age, max(uT - age, 0.)) + aStart*(.03 + .1*age) - vec3(0,.07*age*age,0);
+    size *= 1. - age/life; back = 0.;
+    n = vec3(0,1,0);
+  }
+  vec3 v = normalize(uEye - p);
+  if(dot(n, v) < 0.) n = -n;
+  float lit = .64 + .5*(.5 + .5*dot(n, uLight)) + .1*pow(1. - max(dot(n, v), 0.), 2.);
+  if(uMode != 0 && uMode != 3) lit = 1.1;
+  if(uPass == 0){ p -= v*.012; lit *= .82; hide = hide || back < .5; }
+  gl_Position = uVP*vec4(p, 1.);
+  float fog = 1. - .3*smoothstep(-.6, 1.6, distance(uEye, p) - length(uEye - vec3(0,.2,0)));
+  vCol = col*lit*fog;
+  vPt = min(size*uPx/gl_Position.w, uMaxPt);
+  vGlyph = floor(aCol.a*255. + .5);
+  gl_PointSize = vPt;
+  if(hide || gl_Position.w < .05) gl_Position = vec4(2., 2., 2., 1.);
+}
+</script>
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+precision highp int;
+in vec3 vCol;
+flat in float vGlyph, vPt;
+uniform sampler2D uAtlas;
+uniform int uPass;
+out vec4 o;
+void main(){
+  float r = length(gl_PointCoord - .5);
+  if(vGlyph == 254.){                            // ngôi sao bốn cánh
+    vec2 q = abs(gl_PointCoord - .5)*2.;
+    float star = max(1. - q.x - q.y*14., 0.) + max(1. - q.y - q.x*14., 0.) + .5*pow(max(1. - r*3., 0.), 2.);
+    o = vec4(vCol, min(star, 1.)); return;
+  }
+  if(vGlyph > 250.){ float g = max(1. - r*2., 0.); o = vec4(vCol, g*g*.55 + .6*smoothstep(.09, .02, r)); return; }
+  if(uPass == 0){ if(r > .5) discard; o = vec4(vCol, 1.); return; }
+  vec2 cell = vec2(mod(vGlyph, 8.), floor(vGlyph/8.));
+  float ink = texture(uAtlas, (cell + gl_PointCoord)/vec2(8., 4.)).r;
+  // nhìn xa: chữ nhỏ hơn vài pixel nên vẽ thành chấm; lại gần mới hiện nét chữ
+  float a = mix(1. - smoothstep(.28, .42, r), ink, smoothstep(4., 9., vPt));
+  if(a < .2) discard;
+  o = vec4(vCol, a);
+}
+</script>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const canvas = $('c');
+const gl = canvas.getContext('webgl2', {antialias:false, alpha:false, powerPreference:'high-performance'});
+if(!gl){ $('err').hidden = false; $('stat').textContent = ''; }
+else requestAnimationFrame(() => setTimeout(start));   // để trang hiện chữ trước rồi mới dựng hoa
+
+function start(){
+/* ---------- toán ---------- */
+const {sin, cos, PI, abs, max, min, sqrt, pow, exp} = Math;
+const TAU = PI*2, deg = PI/180;
+const mix = (a,b,t) => a + (b - a)*t;
+const clamp = (x,a,b) => min(max(x,a),b);
+const smooth = (a,b,x) => { const t = clamp((x - a)/(b - a),0,1); return t*t*(3 - 2*t); };
+const add = (a,b,s=1) => [a[0]+b[0]*s, a[1]+b[1]*s, a[2]+b[2]*s];
+const cross = (a,b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const size3 = a => sqrt(a[0]*a[0] + a[1]*a[1] + a[2]*a[2]);
+const norm = a => { const l = size3(a) || 1; return [a[0]/l, a[1]/l, a[2]/l]; };
+const shade = (c,k) => [c[0]*k, c[1]*k, c[2]*k];
+const deep = (c,k) => { const d = k < 1 ? (1 - k)*.55 : 0; return [c[0]*k*(1 - d*(1 - c[0]/255)), c[1]*k*(1 - d*(1 - c[1]/255)), c[2]*k*(1 - d*(1 - c[2]/255))]; };   // tối đi mà vẫn đậm màu
+const blend = (a,b,t) => [mix(a[0],b[0],t), mix(a[1],b[1],t), mix(a[2],b[2],t)];
+let seed = 1 + Math.floor(Math.random()*2147483645);   // mỗi lần mở trang một bó khác
+const rnd = () => { seed = seed*16807 % 2147483647; return seed/2147483647; };
+const ball = () => { let p; do p = [rnd()*2-1, rnd()*2-1, rnd()*2-1]; while(dot(p,p) > 1); return p; };
+
+/* ---------- xếp chữ lên bề mặt ---------- */
+const CHARS = 'abcdefghijklmnopqrstuvwxyz';
+const K = matchMedia('(pointer:coarse)').matches ? 1.3 : 1;   // điện thoại: chữ to hơn, ít hạt hơn
+const cloud = () => ({f:[], c:[], n:[], count:0});
+function put(b, p, start, delay, size, col, ch, nor, back){
+  b.f.push(p[0],p[1],p[2], start[0],start[1],start[2], delay, size);
+  b.c.push(clamp(col[0],0,255), clamp(col[1],0,255), clamp(col[2],0,255), ch === '*' ? 255 : ch === '+' ? 254 : CHARS.indexOf(ch));
+  b.n.push(nor[0]*127, nor[1]*127, nor[2]*127, back ? 127 : 0);
+  b.count++;
+}
+// các tham số cách đều nhau theo độ dài thật của đường cong g
+function walk(g, step, N = 14){
+  const len = [0]; let a = g(0);
+  for(let i = 1; i <= N; i++){ const q = g(i/N); len.push(len[i-1] + size3([q[0]-a[0], q[1]-a[1], q[2]-a[2]])); a = q; }
+  const n = Math.floor(len[N]/step);
+  if(n < 1) return [.5];
+  const out = [];
+  for(let i = 0, j = 0; i <= n; i++){
+    const d = len[N]*i/n;
+    while(j < N - 1 && len[j+1] < d) j++;
+    out.push(min(1, (j + (d - len[j])/(len[j+1] - len[j] || 1))/N));   // làm tròn có thể vượt 1 một chút
+  }
+  return out;
+}
+let bent = 0;                                    // điểm vừa tính bị đẩy lệch bao xa khi né hoa khác hoặc né giấy
+function surface(b, fn, o){
+  const size = o.size*K, E = 1e-3;
+  walk(v => fn(.5, v), size*.62*(o.loose||1), o.fine).forEach((v, row) => {
+    walk(u => fn(u, v), size*.5*(o.loose||1), o.fine).forEach((u, i) => {
+      bent = 0;
+      const p = fn(u, v);
+      if(bent > .13) return;
+      const du = add(fn(u > .5 ? u - E : u + E, v), p, -1), dv = add(fn(u, v > .5 ? v - E : v + E), p, -1);
+      const start = o.start ? o.start(p) : add(add(p, ball(), .3), [0,.12,0]);
+      put(b, p, start, o.delay(p) + rnd()*.45, size, o.dim ? shade(o.color(u, v), o.dim(p)) : o.color(u, v), o.word[(i + row*2) % o.word.length], norm(cross(du, dv)), !o.open);
+    });
+  });
+}
+
+/* ---------- bó hoa: mỗi lần gọi ra một bó khác ---------- */
+const GREEN = [38,104,56], WHITE = [255,240,248], LIME = [196,206,70], CREAM = [246,226,204], TIE = -.93;
+// màu có thật của từng loài: [màu chính, màu phụ]
+const COLORS = {
+  rose:[[[226,34,58]], [[240,112,146]], [[222,56,116]], [[255,158,118]], [[250,204,92]], [[246,234,208]], [[190,140,216]], [[255,118,60]]],
+  peony:[[[240,110,160],[255,214,228]], [[250,196,206],[255,246,244]], [[255,118,108],[255,206,180]], [[250,234,226],[255,252,248]], [[204,48,116],[246,150,190]]],
+  hydrangea:[[[84,140,240],[176,210,255]], [[126,108,230],[190,176,255]], [[236,126,178],[255,206,226]], [[226,240,206],[255,255,246]]],
+  lily:[[[240,36,140],[255,128,186]], [[255,222,232],[255,246,250]], [[255,108,40],[255,190,120]], [[255,200,60],[255,236,150]], [[214,28,56],[250,120,130]]],
+  sunflower:[[[255,190,24],[255,140,10]]],
+  dahlia:[[[196,22,52],[250,96,100]], [[240,88,40],[255,184,100]], [[230,80,150],[255,180,212]], [[126,56,184],[222,150,250]], [[255,190,150],[255,234,210]]],
+  tulip:[                                        // [thân, viền, sọc lửa nếu có]
+    [[214,28,44],[240,74,70]], [[236,38,50],[255,140,90]], [[226,40,44],[255,214,70]],                        // đỏ, đỏ cam, đỏ viền vàng
+    [[250,96,146],[255,194,210]], [[255,182,200],[255,232,236]], [[212,36,120],[246,130,180]], [[240,84,140],[255,246,248]],   // hồng, phấn, cánh sen, hồng viền trắng
+    [[255,172,128],[255,222,190]], [[255,140,40],[255,214,110]],                                               // đào, cam
+    [[255,204,50],[255,236,140]], [[255,206,56],[255,226,110],[226,64,40]],                                    // vàng, vàng sọc đỏ
+    [[136,70,200],[214,160,246]], [[186,150,226],[226,208,246]], [[128,60,180],[250,244,255]], [[84,28,66],[124,52,98]],       // tím, oải hương, tím viền trắng, tím đen
+    [[250,246,232],[255,255,250]], [[252,246,240],[255,252,248],[214,30,56]], [[234,240,210],[250,250,232],[112,164,84]]],     // trắng kem, trắng sọc đỏ, trắng sọc xanh
+  daisy:[[[255,252,248]], [[255,186,212]]]
+};
+const FOCAL = ['peony','hydrangea','lily','sunflower','dahlia','rose'], MID = ['rose','peony','tulip','dahlia','lily'], SMALL = ['daisy','tulip','rose'];
+const hueOf = ([r,g,b]) => { const M = max(r,g,b), d = M - min(r,g,b); if(d/M < .24) return null;     // null = trắng, kem: trung tính, hợp mọi màu
+  return 60*(M === r ? ((g - b)/d + 6) % 6 : M === g ? (b - r)/d + 2 : (r - g)/d + 4); };
+const apart = (a, b) => abs(((a - b) % 360 + 540) % 360 - 180);                                        // khoảng cách trên vòng màu, 0-180
+const differ = (a, b) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
+
+// Công thức bó hoa theo nguyên tắc cắm hoa: vai chính 60% màu, vai phụ 30%, điểm nhấn 10%; màu phối theo vòng tròn màu
+function makeRecipe(){
+  const used = [];
+  const choose = (types, ok) => {                // một loài chưa dùng, có màu đạt điều kiện; không có thì lấy màu trung tính
+    const all = types.filter(t => !used.includes(t)).flatMap(t => COLORS[t].map(c => [t, ...c]));
+    const fit = all.filter(x => ok(hueOf(x[1]))), kind = pick(pick(types.map(t => fit.filter(x => x[0] === t)).filter(l => l.length)) || all.filter(x => hueOf(x[1]) === null));
+    used.push(kind[0]); return kind;
+  };
+  const main = choose([pick(FOCAL)], () => true);
+  let h = hueOf(main[1]);
+  const neutral = h === null, scheme = neutral ? pick(['cùng tông','liền màu']) : pick(['cùng tông','liền màu','liền màu','tương phản']);
+  if(neutral) h = pick([215, 270, 340, 345, 20, 45]);                                                  // hoa chính trắng: màu do vai phụ quyết định
+  const within = (a, b) => x => x !== null && apart(x, h) >= a && apart(x, h) <= b, white = x => x === null;
+  const buddy = choose(MID, neutral ? white : within(0, 28));                                          // cùng màu với hoa chính, khác loài
+  const support = choose(MID, scheme === 'cùng tông' ? within(0, 30) : scheme === 'liền màu' ? within(18, 65) : white);
+  const accent = choose(SMALL, scheme === 'tương phản' ? within(130, 180) : scheme === 'liền màu' ? x => white(x) || within(30, 90)(x) : white);
+  // giấy nhạt hoặc trầm hơn hoa để hoa nổi lên; nơ lấy màu điểm nhấn
+  const tint = neutral ? support[1] : main[1], colorful = [accent[1], support[1], main[1]].filter(c => hueOf(c) !== null);
+  const paper = pick([blend(tint, [255,255,255], .55), blend(tint, [250,238,224], .75), shade(tint, .62), [216,180,138], [238,234,228]].filter(c => differ(c, main[1]) > 75));
+  const bow = pick([...colorful, shade(tint, .7), CREAM, [255,255,255]].filter(c => differ(c, paper) > 90));
+  return {scheme, kinds:[main, buddy, support, accent], paper, bow, fly:pick([...colorful, [90,170,250], [255,200,80]])};
+}
+const VI = {rose:'hoa hồng', lily:'hoa ly', peony:'mẫu đơn', tulip:'tulip', sunflower:'hướng dương', daisy:'cúc', hydrangea:'cẩm tú cầu', dahlia:'thược dược'};
+const shuffle = a => { a = [...a]; for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(rnd()*(i + 1)); [a[i],a[j]] = [a[j],a[i]]; } return a; };
+const pick = a => a[Math.floor(rnd()*a.length)];
+
+function makeBouquet({scheme, kinds, paper:sheet, bow}){
+const B = cloud();
+const rise = p => (p[1] + 1.55)*1.25;           // dưới xếp trước, trên xếp sau
+
+/* giấy gói */
+const wave = rnd()*TAU;
+const corner = a => pow(max(0, cos(a - 1.15)), 30) + .8*pow(max(0, cos(a + 1.75)), 30);
+const rim = blend(sheet, [255,255,255], .78);
+const crease = (a, v, s) => .013*sin(a*11 + s + 2*sin(a*2 + s)) + .011*sin(a*17 - 2*s + v*4) + .014*sin(a*4 + s*3 + v*3);   // nếp gấp to nhỏ xen nhau
+const paperTop = (a, high, shift) => high + .055*cos(3*(a + shift) + .8) + .04*cos(5*(a + shift)) + .035*sin(2*a + shift*2) + .02*sin(9*a - shift) + .12*corner(a + shift);
+const paperR = (a, v, wide, shift) => mix(.15, wide + .1*corner(a + shift), pow(v, .93)) + v*crease(a, v, shift) + .03*pow(v,6)*cos(5*(a + shift));
+const SHEETS = [[.21, 1.05, wave, 1], [.28, .985, wave + 1.9, .82]];   // cao, rộng, lệch sóng, độ sáng
+// cánh hoa luôn nằm trên mặt giấy: chạm giấy thì cong lên, ra khỏi miệng thì gối lên mép rồi rủ xuống
+const RIM = SHEETS.map(([high, wide, shift]) => Array.from({length:721}, (_, i) => { const a = (i/720 - .5)*TAU; return [paperR(a, 1, wide, shift), paperTop(a, high, shift)]; }));
+function tuck(p){
+  const slot = Math.round((Math.atan2(p[0], p[2])/TAU + .5)*720), r = sqrt(p[0]*p[0] + p[2]*p[2]);
+  let y = p[1];
+  for(const rim of RIM){
+    const edge = rim[slot][0], v = pow(clamp((r + .03 - .15)/(edge - .15), 0, 1), 1.075);
+    y = max(y, mix(TIE, rim[slot][1], v) + .02 - .35*max(0, r - edge));
+  }
+  bent += y - p[1];
+  return [p[0], y, p[2]];
+}
+function paper(high, wide, shift, light){
+  surface(B, (u,v) => {
+    const a = (u - .5)*TAU, r = paperR(a, v, wide, shift);
+    return [sin(a)*r, mix(TIE, paperTop(a, high, shift), v), cos(a)*r];
+  }, {word:'paper', fine:60, size:.0215, delay:rise, color:(u,v) =>
+    v > .982 ? rim : shade(sheet, light*(.8 + .2*v)*(.96 + 4*crease((u - .5)*TAU, v, shift)))});
+}
+for(const o of SHEETS) paper(...o);
+const flare = a => .5*sin(6*a + 1.5*sin(a + wave)) + .3*sin(4*a + wave) + .2*sin(9*a - wave);   // trong [-1, 1]
+// phần giấy xoè dưới nơ, lớp trong thưa để nhìn xuyên qua
+for(const [k, s] of [[1,0],[.72,1.1]]) surface(B, (u,v) => {
+  const a = (u - .5)*TAU, r = (.15 + .27*pow(v,1.25)*k)*(1 + .13*v*flare(a + s));
+  return [sin(a)*r, TIE - .56*v - .035*v*flare(a + s + 1), cos(a)*r];
+}, {word:'paper', fine:60, size:.02, loose:1.12, open:k < 1, delay:rise, color:(u,v) => v > .965 ? rim : shade(sheet, .92 - .22*v)});
+
+/* nơ: mọi điểm đều nằm ngoài mặt giấy một khoảng hở */
+const wrapR = y => y > TIE ? .15 + 1.17*pow((y - TIE)/1.02, .93) : (.15 + .27*pow((TIE - y)/.56, 1.25))*(1 + .13*(TIE - y)/.56);   // bán kính lớn nhất của giấy ở độ cao y
+const front = (x, y, gap) => sqrt(max(0, (wrapR(y) + gap)**2 - x*x));
+const ribbon = (fn, k=1) => surface(B, fn, {word:'ribbon', fine:40, size:.0165, delay:p => rise(p) + .3,
+  color:(u,v) => shade(bow, k*(min(u,1-u) < .07 ? 1.08 : .92))});
+ribbon((u,v) => { const a = v*TAU, y = TIE + (u - .5)*.1, r = max(.185, wrapR(y) + .018); return [sin(a)*r, y, cos(a)*r]; }, .95);
+for(const s of [-1, 1]){
+  ribbon((u,v) => {                              // vòng nơ phồng ra trước
+    const a = v*TAU, r = sin(PI*v), w = (u - .5)*.085, x = s*(.02 + .36*r), y = TIE + .03 + .1*sin(a) + .05*r + w*.75;
+    return [x, y, max(.24, front(x, y, .045)) + .045*r*(1 + cos(a)) + w*.4];
+  });
+  ribbon((u,v) => {                              // đuôi nơ rủ theo độ xoè của giấy
+    const x = s*(.025 + .19*v + .02*sin(v*5)) + (u - .5)*.085, y = TIE - .02 - .5*v + s*(u - .5)*.05*v;
+    return [x, y, front(x, y, .05 + .02*sin(v*7))];
+  }, .97);
+}
+ribbon((u,v) => { const a = (v - .5)*PI, b = (u - .5)*PI, y = TIE + .055*sin(b); return [.055*sin(a), y, .24 + .06*cos(a)*cos(b)]; }, 1.06);
+
+/* vòm lá lót dưới hoa */
+const DOME = [0,.14,0], RX = .9, RY = .76;
+const onDome = (polar, az, k=1) => add(DOME, [sin(polar)*sin(az)*RX*k, cos(polar)*RY*k, sin(polar)*cos(az)*RX*k]);
+surface(B, (u,v) => onDome(mix(.03, 1.3, v), (u - .5)*TAU, .8), {word:'leaf', fine:60, size:.026, delay:p => rise(p) + .1,
+  color:() => shade(GREEN, .3 + .25*rnd())});
+
+// Lá và nhánh nhỏ đi vào vùng của một bông hoa thì cong xuống, luồn dưới mặt đáy bông đó.
+// Mặt đáy mỗi loại: [bán kính vành, độ cao vành, độ sâu đáy], tính theo R
+const UNDER = {rose:[1.04,-.12,.34], peony:[1.1,-.18,.32], lily:[1,-.02,.05], tulip:[.98,.85,.92], sunflower:[1.04,-.18,.03],
+  daisy:[1.02,-.16,.03], hydrangea:[.97,-.2,.4], dahlia:[1.06,-.2,.04]};
+let above = [];                                  // những bông mà lá đang dựng phải né
+const underside = (o, d) => { const [k, z, deep] = UNDER[o.type], q = d/(k*o.R); return o.R*(z - deep*sqrt(max(0, 1 - q*q)) + 2.6*max(0, d/o.R - k)); };
+function duck(p){
+  let [x, y, z] = p, sum = 0;
+  for(let pass = 0; pass < 2; pass++) for(const o of above){
+    const n = o.n, a = x - o.c[0], b = y - o.c[1], c = z - o.c[2], h = a*n[0] + b*n[1] + c*n[2];
+    const d = sqrt(max(0, a*a + b*b + c*c - h*h)); if(d > o.R*1.5) continue;
+    const over = h - underside(o, d); if(over > 0){ x -= n[0]*over; y -= n[1]*over; z -= n[2]*over; sum += over; }
+  }
+  bent = sum;
+  return [x, y, z];
+}
+// hệ trục của một bông: x sang phải, y lên, z hướng ra ngoài
+// w: độ méo riêng của từng bông {R, sx, sy, sz, a, b}
+function frame(polar, az, lift, tilt = [0,0,0], w = null){
+  const out = norm([sin(polar)*sin(az), cos(polar)*.95, sin(polar)*cos(az)]), n = norm(add(out, tilt));
+  const x = norm(cross(abs(n[1]) > .97 ? [0,0,-1] : [0,1,0], n)), y = cross(n, x), c = add(onDome(polar, az), out, lift);
+  const own = !w ? q => q : q => { const i = q[0]/w.R, j = q[1]/w.R; return [
+    q[0]*w.sx + w.R*.05*sin(j*2.1 + w.a), q[1]*w.sy + w.R*.05*sin(i*2.3 + w.b),
+    q[2]*w.sz + w.R*(.075*sin(i*1.7 + w.b) + .06*sin(j*2.2 + w.a))]; };
+  const at = l => { const q = own(l); return add(add(add(c, x, q[0]), y, q[1]), n, q[2]); }, soft = l => tuck(duck(at(l)));
+  return {c, n, at:w ? at : soft, soft};         // hoa giữ nguyên dáng, chồng nhau tự nhiên; chỉ lá và đài (soft) mới uốn né
+}
+// bông con nằm trong hệ trục của bông/cụm lớn
+function sub(fr, pos, axis){
+  const n = norm(axis), x = norm(cross(abs(n[1]) > .95 ? [0,0,-1] : [0,1,0], n)), y = cross(n, x);
+  return {c:fr.at(pos), at:q => fr.at(add(add(add(pos, x, q[0]), y, q[1]), n, q[2]))};
+}
+// hoa: hạt bung ra từ tâm bông
+const bloom = fr => {
+  const d = 2.25 + (fr.c[1] - .3)*.9 + rnd()*.5;
+  const dim = p => .5 + .5*smooth(1, 1.34, size3([p[0]/RX, (p[1] - DOME[1])/RY, p[2]/RX]));
+  return {dim, start:p => add(add(fr.c, add(p, fr.c, -1), .15), ball(), .32), delay:() => d};
+};
+// cánh rời: vươn từ tâm theo hướng th, ngẩng góc el rồi cong xuống bend; a dời chỗ rộng nhất, b làm tù đầu cánh
+function petal(fr, look, o){
+  const th = o.th + (rnd() - .5)*.09, ca = cos(th), sa = sin(th), long = .95 + .1*rnd(), hue = .94 + .1*rnd(), sag = (rnd() - .5)*.12, {a = .8, b = .7, bend = 0, cupped = 0, r0 = 0, z0 = 0} = o;
+  surface(B, (u,v) => {
+    const s = u*2 - 1, w = s*o.W*pow(sin(PI*pow(clamp(v,.01,.99), a)), b), e = o.el + sag - bend*v;
+    const d = r0 + o.L*long*v*cos(e);
+    return fr.at([d*ca - w*sa, d*sa + w*ca, z0 + o.L*long*v*sin(e) + cupped*s*s*sin(PI*v)]);
+  }, {word:o.word, size:o.size || .0185, ...look, color:(u,v) => shade(o.color(abs(u*2 - 1), v), hue)});
+}
+// nhuỵ dạng chỏm cầu
+const button = (fr, look, r, high, word, color, z = 0) => surface(B, (u,v) => {
+  const a = u*TAU, t = v*PI/2; return fr.at([cos(a)*r*sin(t), sin(a)*r*sin(t), z + high*cos(t)]);
+}, {word, size:.0158, ...look, color});
+
+/* hoa cánh ôm nhiều lớp (hồng, mẫu đơn) */
+function cup(fr, R, turn, o){
+  const look = bloom(fr), rf = o.ruffle;
+  button(fr, look, R*.78, R*.2, o.word, () => deep(o.color(.5, 1), .34), -R*.08);
+  for(let i = 0; i < o.N; i++){
+    const q = i/(o.N - 1), th = turn + i*2.39996 + (rnd() - .5)*.3, j = 1 + (rf*2.4 + .12)*(rnd() - .5), hue = .93 + .11*rnd(), wob = rnd()*TAU;
+    const lip = R*(.09 + .91*pow(q, .8))*mix(j, 1, q), wide = mix(o.wide[0], o.wide[1], pow(q,.6));
+    const H = R*(o.high - (o.high - .02)*pow(q, o.fall))*mix(j, 1, q), sink = R*mix(.5, .42, q);
+    surface(B, (u,v) => {
+      const s = u*2 - 1, a = th + s*wide, edge = 1 - .42*pow(abs(s), 2.6) - rf*.6*(.5 + .5*sin(s*8 + i*2));
+      const t = v*edge, curl = smooth(.7, 1, v);
+      const r = lip*(.42 + .58*pow(t, .8)) + R*(.05*s*(.4 + q) + .08*q*curl + rf*.35*sin(s*10 + i)*smooth(.35, 1, v));
+      return fr.at([cos(a)*r, sin(a)*r, H - sink*pow(1 - t, 1.15) - R*.09*q*curl*curl + R*.035*sin(s*3.2 + wob)]);
+    }, {word:o.word, size:.0185, ...look, color:(u,v) => shade(o.color(q, v), hue)});
+  }
+}
+
+const FLOWERS = {
+  rose:(fr, R, c, turn) => cup(fr, R, turn, {word:'rose', N:20, ruffle:0, wide:[1.7,.95], high:.54, fall:1.5,
+    color:(q,v) => deep(c, mix(.32, 1, smooth(.12, .85, v))*mix(1, 1.07, smooth(.8, 1, v))*mix(.84, 1.05, q))}),
+
+  peony:(fr, R, c, turn, c2) => cup(fr, R, turn, {word:'peony', N:34, ruffle:.16, wide:[1,.85], high:.62, fall:1.9,
+    color:(q,v) => deep(blend(c, c2, smooth(.45, 1, v)*mix(.75, 1, q)), mix(.42, 1.04, smooth(.1, .8, v)))}),
+
+  lily(fr, R, c, turn, c2){
+    const L = R*1.12, look = bloom(fr);
+    for(let i = 0; i < 6; i++){
+      const inner = i % 2, th = turn + i*PI/3, W = L*(inner ? .26 : .19), ca = cos(th), sa = sin(th);
+      surface(B, (u,v) => {
+        const s = u*2 - 1, t = mix(.04, 1, v);
+        const w = s*W*pow(sin(PI*pow(min(t,.995), .82)), .72);
+        const d = L*t*(1 - .1*t*t), ruffle = .012*abs(s)*sin(t*20 + i);
+        return fr.at([d*ca - w*sa, d*sa + w*ca, L*(.02 + .5*sin(t*2.35) - .34*t*t) + (inner ? .014 : 0) + abs(s)*.03 + ruffle]);
+      }, {word:'lily', size:.0185, ...look, color:(u,v) => {
+        const s = abs(u*2 - 1);
+        if(s > .86 || v > .97) return WHITE;
+        if(v > .16 && v < .62 && s < .7 && rnd() < .1) return shade(c, .5);
+        let k = blend(c, c2, smooth(.35, .86, s));
+        if(s < .1) k = blend(k, WHITE, .35);
+        return blend(LIME, k, smooth(.05, .24, v));
+      }});
+    }
+    for(let i = 0; i < 7; i++){                  // nhị vàng, bao phấn cam, vòi nhuỵ xanh
+      const th = turn + .3 + i*TAU/6, mid = i === 6, out = mid ? .02 : L*.33, top = L*(mid ? .74 : .62);
+      const line = t => [cos(th)*out*pow(t,1.4), sin(th)*out*pow(t,1.4), L*.05 + top*t], e = line(1);
+      const tube = (g, r, col) => surface(B, (u,v) => {
+        const q = g(v), a = u*TAU; return fr.at([q[0] + cos(a)*r, q[1] + sin(a)*r, q[2]]);
+      }, {word:'lily', size:.013, ...look, color:() => deep(col, .9 + .2*rnd())});
+      tube(line, .007, mid ? [214,224,96] : [250,214,84]);
+      tube(t => [e[0] - sin(th)*(t - .5)*.065, e[1] + cos(th)*(t - .5)*.065, e[2]], .011, mid ? [190,214,80] : [255,122,28]);
+    }
+  },
+
+  tulip(fr, R, c, turn, c2, c3){
+    const f = fr, look = bloom(f), H = R*2, r = R*.96;
+    button(f, look, r*.34, r*.42, 'tulip', () => shade([150,160,60], .7 + .5*rnd()), r*.05);          // nhuỵ, che kín đáy bông
+    for(let i = 0; i < 6; i++){
+      const th = turn + i*PI/3, inner = i % 2;
+      surface(B, (u,v) => {
+        const s = u*2 - 1, b = th + s*.68*pow(sin(PI*pow(clamp(v,.02,.99), .68)), .55);
+        const d = r*(inner ? .86 : 1)*pow(sin(PI*(.015 + .785*v)), .7) - .012*s*s;
+        return f.at([cos(b)*d, sin(b)*d, H*v*(inner ? 1.03 : 1)]);
+      }, {word:'tulip', size:.0185, ...look, color:(u,v) => {
+        const s = abs(u*2 - 1);
+        let k = blend(c, c2, max(smooth(.6, 1, s), smooth(.75, 1, v))*.85);
+        if(c3) k = blend(k, c3, .9*smooth(.3, .62, (1 - s)*(.62 + .38*sin(s*24 - v*7)))*(1 - .7*smooth(.7, 1, v)));   // sọc lửa toả từ gân giữa
+        return deep(k, mix(.55, 1.05, smooth(0, .5, v))*(s < .07 ? .86 : 1));
+      }});
+    }
+  },
+
+  sunflower(fr, R, c, turn, c2){
+    const look = bloom(fr), L = R*1.02;
+    for(let ring = 0; ring < 2; ring++) for(let i = 0; i < 17; i++)
+      petal(fr, look, {th:turn + (i + ring*.5)*TAU/17 + (rnd() - .5)*.08, r0:R*.36, z0:ring*.018, L:(L - R*.36)*(1 - ring*.1), W:R*.135,
+        el:.2 + ring*.22, bend:.42, cupped:.015, a:.72, b:.75, word:'sunflower',
+        color:(s,v) => deep(blend(c2, c, smooth(0, .5, v)), s < .1 ? .84 : 1.02)});
+    button(fr, look, R*.43, R*.17, 'sunflower', (u,v) => v > .82 ? [150,84,24] : v > .5 ? shade([104,56,22], .8 + .5*rnd()) : shade([62,40,20], .8 + .6*rnd()), .012);
+  },
+
+  daisy(fr, R, c, turn){
+    const f = fr, look = bloom(f);
+    for(let i = 0; i < 17; i++)
+      petal(f, look, {th:turn + i*TAU/17, r0:R*.2, z0:(i % 2)*.007, L:R*.8, W:R*.135, el:.24, bend:.4, a:1.15, b:.5, word:'daisy', size:.0158,
+        color:(s,v) => deep(c, mix(.72, 1, smooth(0, .45, v))*(s < .12 ? .9 : 1))});
+    button(f, look, R*.27, R*.17, 'daisy', () => deep([255,196,36], .85 + .25*rnd()), .008);
+  },
+
+  hydrangea(fr, R, c, turn, c2){                 // chùm lớn gồ ghề, kết từ nhiều hoa nhỏ bốn cánh to nhỏ khác nhau
+    const look = bloom(fr), N = Math.round(1080*R*R), A = [0,1,2,3].map(() => rnd()*TAU);
+    const bump = d => 1 + .09*sin(d[0]*3.1 + A[0]) + .08*sin(d[1]*3.7 + A[1]) + .05*sin((d[0] - d[1])*6 + A[2]) - .04*sin(d[2]*5 + A[3]);
+    const patch = d => .5 + .5*sin(d[0]*2.6 + A[2])*sin(d[1]*2.9 + A[3] + d[2]);                        // màu loang từng mảng
+    const at = (d, k) => { const r = R*.9*k*bump(d); return [d[0]*r, d[1]*r, d[2]*r*.8]; };
+    surface(B, (u,v) => {
+      const a = u*TAU, t = v*1.7; return fr.at(at([cos(a)*sin(t), sin(a)*sin(t), cos(t)], .84 + .04*rnd()));
+    }, {word:'hydrangea', size:.02, ...look, color:() => blend(deep(c, .42 + .25*rnd()), GREEN, .12)});
+    for(let i = 0; i < N; i++){
+      const h = 1 - 1.15*(i + rnd())/N, r = sqrt(max(0, 1 - h*h)), a = turn + i*2.39996 + (rnd() - .5)*.4;
+      const d = [cos(a)*r, sin(a)*r, h], late = rnd() < .14, l = late ? .026 + .012*rnd() : .046 + .03*rnd();   // late: nụ chưa nở hết
+      const f = sub(fr, at(d, .9 + .16*rnd()), add([d[0], d[1], d[2]*1.25], ball(), .55)), t0 = rnd()*TAU, up = .2 + .35*rnd();
+      const tint = blend(blend(blend(c, c2, patch(d)), c2, .3*rnd()), late ? LIME : c, late ? .45 : .15);
+      for(let j = 0; j < 4; j++)
+        petal(f, look, {th:t0 + j*PI/2 + (rnd() - .5)*.25, L:l*(.88 + .24*rnd()), W:l*(.42 + .1*rnd()), el:up, bend:.5, a:1.4, b:.55, word:'hydrangea', size:.0145,
+          color:(s,v) => deep(tint, mix(.58, 1.06, smooth(.05, .55, v))*(s > .78 ? .84 : 1))});
+      if(!late) button(f, look, l*.09, l*.09, 'hydrangea', () => blend(tint, [255,248,214], .55), .003);
+    }
+  },
+
+  dahlia(fr, R, c, turn, c2){                  // cánh nhọn xếp xoắn ốc
+    const look = bloom(fr), N = 76;
+    for(let i = 0; i < N; i++){
+      const q = (i + 1)/N, L = R*mix(.24, 1.04, pow(q, .75));
+      petal(fr, look, {th:turn + i*2.39996, L, W:R*mix(.05, .135, pow(q,.6)), z0:R*.16*(1 - q), el:mix(1.45, .08, pow(q, .62)), bend:.25,
+        cupped:R*.1, a:1, b:.7, word:'dahlia', size:.0172,
+        color:(s,v) => deep(blend(c, c2, smooth(.5, 1, v)*mix(.35, 1, q)), mix(.42, 1.05, smooth(.2, .85, v))*(s < .1 ? .88 : 1))});
+    }
+  }
+};
+
+/* cắm hoa: đủ số bông cho vừa vòm, rồi đẩy nhau ra tới khi không còn chồng lên nhau */
+const FOOT = {rose:.31, peony:.33, lily:.4, tulip:.195, sunflower:.38, daisy:.215, hydrangea:.48, dahlia:.34};   // bán kính thật
+const G = 2.39996, spin0 = rnd()*TAU, BALL = .97, LOW = 89*deg;
+const ROOM = {hydrangea:.86, tulip:.95};         // loại khó luồn cánh thì chừa rộng hơn
+const room = (a, b) => a === 'tulip' && b === a ? 1.12 : max(ROOM[a] || .8, ROOM[b] || .8);
+const dirOf = (p,z) => [sin(p)*sin(z), cos(p), sin(p)*cos(z)], jit = k => (rnd() - .5)*k;
+const FULL = 2.4, order = [];                    // tổng R² cho vừa kín vòm
+const seat = (k, p, z, big = 1) => order.push({k, R:FOOT[kinds[k][0]]*big*(.84 + .3*rnd()), d:dirOf(p*deg, z)});
+const spent = k => order.reduce((s, o) => s + (o.k === k ? o.R*o.R : 0), 0), odd = n => max(1, Math.round((n - 1)/2)*2 + 1);
+// hoa chính: số lẻ, to hơn, đặt lệch thành hình tam giác quanh đỉnh bó để hướng nào cũng thấy
+const large = FOOT[kinds[0][0]] > .45, heads = pick(large ? [1, 3] : [3, 5, 5]);
+for(let i = 0; i < heads; i++) heads === 5 && !i ? seat(0, 8, spin0, 1.12) : seat(0, 40 + jit(14), spin0 + i*TAU/(heads === 5 ? 4 : 3) + jit(.4), large ? 1 : 1.14);
+// các vai còn lại cắm theo nhóm 2-3 bông cạnh nhau, các nhóm rải đều quanh bó để cân màu
+[[1, .6*FULL - spent(0), 48, 3], [2, .3*FULL, 66, 3], [3, .1*FULL, 60, 2]].forEach(([k, share, polar, group]) => {
+  // tulip cao gấp đôi bề ngang nên mỗi bông góp nhiều màu hơn phần chỗ nó chiếm
+  const R = FOOT[kinds[k][0]]; if(share < R*R*.6) return;
+  const n = odd(share/(R*R*(kinds[k][0] === 'tulip' ? 1.35 : 1))), groups = Math.ceil(n/group), z0 = spin0 + 1 + k*1.3;
+  for(let i = 0; i < n; i++){ const g = i % groups; seat(k, polar + jit(22), z0 + g*TAU/groups + jit(.35)); }
+});
+for(let it = 0; it < 400; it++){
+  for(let i = 0; i < order.length; i++) for(let j = 0; j < i; j++){
+    const a = order[i], b = order[j], gap = add(a.d, b.d, -1), l = size3(gap) || 1e-4, need = (a.R + b.R)*room(kinds[a.k][0], kinds[b.k][0])/BALL;
+    const push = max(0, need - l) + .05*max(0, need*1.5 - l);   // số hạng sau: chưa chạm vẫn đẩy nhẹ để dàn kín vòm
+    if(push){
+      const m = shade(gap, push/l*.5), wa = !a.k === !b.k ? 1 : a.k ? 1.7 : .3, wb = 2 - wa;   // hoa chính ít bị xô lệch
+      a.d = norm(add(a.d, m, wa*.5)); b.d = norm(add(b.d, m, -wb*.5));
+    }
+  }
+  for(const o of order){                         // giữ mép hoa trên miệng giấy
+    const low = LOW - o.R*.9/BALL, p = Math.acos(clamp(o.d[1], -1, 1));
+    if(p > low) o.d = dirOf(low, Math.atan2(o.d[0], o.d[2]));
+  }
+}
+const LIFT = {rose:.1, peony:.1, lily:.14, tulip:.06, sunflower:.12, daisy:.12, hydrangea:.04, dahlia:.09};
+// độ nở: bông còn chúm thì hẹp và cao, bông nở bung thì rộng và thấp
+const warp = o => { const open = ['rose','peony','tulip'].includes(o.type) ? .84 + .24*rnd() : .95 + .1*rnd();
+  return {R:o.R, sx:open*(1 + jit(.12)), sy:open*(1 + jit(.12)), sz:1 + (1 - open)*1.2, a:rnd()*TAU, b:rnd()*TAU}; };
+order.forEach(o => {                             // cao thấp và nghiêng khác nhau như cắm tay
+  o.type = kinds[o.k][0]; o.p = Math.acos(clamp(o.d[1], -1, 1)); o.z = Math.atan2(o.d[0], o.d[2]);
+  o.up = [.07, 0, -.04, .02][o.k] + jit(.14);    // hoa chính nhô ra không bị che, hoa phụ lùi vào tạo chiều sâu
+  o.fr = frame(o.p, o.z, LIFT[o.type] + o.up, shade(ball(), o.type === 'tulip' ? .1 : .3), warp(o)); o.c = o.fr.c; o.n = o.fr.n;
+});
+// bông lún qua mặt giấy sâu bao nhiêu (ngoài miệng giấy thì cánh rủ tự do)
+const sunk = p => {
+  const slot = Math.round((Math.atan2(p[0], p[2])/TAU + .5)*720), r = sqrt(p[0]*p[0] + p[2]*p[2]);
+  return max(...RIM.map(rim => r > rim[slot][0] ? 0 : mix(TIE, rim[slot][1], pow(max(0, r - .12)/(rim[slot][0] - .15), 1.075)) + .015 - p[1]));
+};
+// không bẻ, không cắt cánh, chỉ dời cả bông: tách các bông trùng tâm cho chỉ còn chồng ở mép cánh, rồi nâng bông nào lún vào giấy
+const heart = o => o.type === 'tulip' ? [.6, 1.2, 1.8] : [.15];      // tulip là búp cao nên xét ba mức dọc thân
+for(let round = 0; round < 6; round++){
+for(let it = 0; it < 25; it++) for(const a of order) for(const b of order) if(a !== b) for(const h of heart(a)) for(const g of heart(b)){
+  const gap = add(add(a.c, a.n, a.R*h), add(b.c, b.n, b.R*g), -1), l = size3(gap) || 1e-4, need = (a.R + b.R)*(a.type === 'tulip' && b.type === 'tulip' ? 1.02 : .8);
+  if(l < need) for(const [o, side] of [[a, 1], [b, -1]]) for(let k = 0; k < 3; k++) o.c[k] += gap[k]/l*(need - l)*.25*side;
+}
+for(const o of order){
+  let raise = 0;
+  for(let i = 0; i < 96; i++){ const a = i*TAU/16, d = UNDER[o.type][0]*o.R*(.25 + .15*Math.floor(i/16)); raise = max(raise, sunk(o.fr.at([cos(a)*d, sin(a)*d, underside(o, d)]))); }
+  o.c[1] += raise;
+}
+}
+const near = (c, reach, list) => list.filter(n => size3(add(n.c, c, -1)) < reach + n.R*1.5);
+const seedsFrom = B.count;
+for(const o of order){
+  const [type, c, c2, c3] = kinds[o.k];
+  FLOWERS[type](o.fr, o.R, c, rnd()*TAU, c2, c3);
+}
+above = [];
+// ánh lấp lánh: ngôi sao nhỏ chớp tắt trên cánh hoa
+const S = cloud(), first = seedsFrom, last = B.count;
+for(let i = 0; i < 150; i++){
+  const k = first + Math.floor(rnd()*(last - first)), p = B.f.slice(k*8, k*8 + 3), n = B.n.slice(k*4, k*4 + 3);
+  put(S, p, p, rnd(), .07 + .1*rnd()*rnd(), blend(B.c.slice(k*4, k*4 + 3), [255,255,255], .75), '+', norm(n), false);
+}
+
+/* cành lá */
+const GREENS = [[44,116,58],[70,134,62],[34,92,64],[104,150,84]], SAGE = [[128,166,140],[108,150,120],[150,180,130]];
+const stick = (line, r, color, look) => surface(B, (u,v) => {
+  const p = line(v), t = norm(add(line(min(v + .02, 1)), line(max(v - .02, 0)), -1)), a = u*TAU;
+  const x = norm(cross(abs(t[1]) > .95 ? [1,0,0] : [0,1,0], t)), y = cross(t, x);
+  return add(add(p, x, cos(a)*r), y, sin(a)*r);
+}, {word:'stem', size:.015, ...look, color:() => shade(color, .8 + .3*rnd())});
+const blade = (fr, look, o, green) => petal(fr, look, {a:.75, b:.8, cupped:.02, word:'leaf', size:.017, ...o,
+  color:(s,v) => shade(green, (s < .07 ? 1.45 : abs(((v*9 + s*2.2) % 1) - .5) < .09 ? 1.2 : .92)*mix(.68, 1.1, v))});   // gân giữa và gân phụ
+// cuống mọc từ đúng đáy bông, đi theo hướng bông rồi uốn về chỗ buộc nơ; đài xanh ôm dưới cánh; vài lá trên cuống
+const BASE = {rose:[-.4,.36], peony:[-.42,.36], lily:[.03,.13], tulip:[.05,.3], sunflower:[-.05,.36], daisy:[-.04,.2], hydrangea:[-.1,.3], dahlia:[-.06,.28]};   // [độ cao đáy, bán kính đài] theo R
+for(const o of order){
+  const [z0, rim] = BASE[o.type], look = bloom(o.fr), foot = o.fr.c, green = pick(GREENS.slice(0, 3)), light = blend(green, LIME, .3);
+  const low = add(foot, o.n, z0*o.R - .1), bend = add(low, o.n, -.2), end = [foot[0]*.09, TIE, foot[2]*.09];
+  stick(v => {                                   // đường cong bậc hai, luôn nằm phía trong giấy
+    const p = tuck(blend(blend(low, bend, v), blend(bend, end, v), v)); bent = 0; return p;
+  }, .017, light, {delay:p => rise(p) + .2, dim:look.dim});
+  surface(B, (u,v) => {                          // đài: phễu nhỏ nối cuống với đáy bông
+    const a = u*TAU, r = mix(.017, rim*o.R, pow(v, 1.6)); return o.fr.at([cos(a)*r, sin(a)*r, z0*o.R - .11*(1 - v)]);
+  }, {word:'stem', size:.015, ...look, color:(u,v) => shade(light, .8 + .3*v + .15*rnd())});
+  above = near(foot, o.R, order);                // lá đài và lá cuống nằm dưới mặt đáy của mọi bông, kể cả bông này
+  const under = {c:foot, at:o.fr.soft};
+  for(let k = 0; k < 5; k++) blade(under, look, {th:k*TAU/5 + o.z, r0:rim*o.R*.3, z0:z0*o.R - .03, L:o.R*.62, W:o.R*.13, el:.15, bend:.15}, green);
+  for(let k = 0; k < 2; k++) blade(under, look, {th:k*2.6 + rnd()*2, z0:z0*o.R - .1, L:.2 + .08*rnd(), W:.04, el:.25, bend:.6}, light);
+}
+// hai lớp lá to phủ kín vòm
+for(let i = 0; i < 64; i++){
+  const top = i % 2, fr = frame(Math.acos(1 - .93*(i + .5)/64), i*G + rnd()*.3, top ? -.03 : -.08);
+  above = near(fr.c, .4, order);
+  blade(fr, bloom(fr), {th:rnd()*TAU, r0:-.1, L:.3 + rnd()*.1, W:.075 + rnd()*.025, el:top ? .3 : .12, bend:.35}, pick(GREENS));
+}
+// khe hở giữa các bông: phần lớn là hoa baby li ti, thỉnh thoảng một nhánh lá nhỏ
+const gaps = [];
+for(let i = 0; i < 700; i++){
+  const d = dirOf(Math.acos(1 - .8*rnd()), rnd()*TAU);
+  gaps.push([d, min(...order.map(o => size3(add(o.d, d, -1))*BALL - o.R*.96))]);
+}
+gaps.sort((a,b) => b[1] - a[1]);
+const sprigs = [], baby = blend(kinds[0][1], WHITE, .55);
+for(const [d, room] of gaps){
+  if(sprigs.length >= 40 || room < -.03) break;
+  if(sprigs.some(q => size3(add(q, d, -1)) < .14)) continue;
+  sprigs.push(d);
+  const p = Math.acos(clamp(d[1],-1,1)), z = Math.atan2(d[0], d[2]), fr = frame(p, z, .02), look = bloom(fr);
+  const H = .24 + rnd()*.1, lean = rnd()*TAU, leafy = sprigs.length % 5 === 0, green = pick(leafy ? SAGE : GREENS);
+  above = near(fr.c, .3, order);
+  const mid = t => [cos(lean)*.05*t*t, sin(lean)*.05*t*t, H*t];
+  stick(v => fr.at(mid(v)), .006, green, look);
+  if(!leafy) for(let k = 0; k < 15; k++){        // hoa baby: chùm bông năm cánh tí hon
+    const a = k*G, w = .075*sqrt((k + .5)/15), base = mid(.45), tip = [mid(1)[0] + cos(a)*w, mid(1)[1] + sin(a)*w, H*(.86 + .2*rnd()) - w*.5];
+    stick(v => fr.at(blend(base, tip, v)), .003, green, look);
+    const b = sub(fr, tip, [cos(a)*w*6, sin(a)*w*6, 1]), tint = blend(WHITE, baby, rnd()*.6);
+    for(let j = 0; j < 5; j++) petal(b, look, {th:a + j*TAU/5, L:.026, W:.0125, el:.45, bend:.3, a:1.4, b:.5, word:'baby', size:.0115, color:(s,v) => shade(tint, mix(.75, 1.08, v))});
+  } else for(let k = 0; k < 9; k++){
+    const t = .3 + .7*k/8, m = mid(t);
+    blade(sub(fr, m, [0,0,1]), look, {th:k*2.4 + lean, L:.1*(1.25 - .55*t), W:.034*(1.25 - .5*t), el:.75, bend:.5, size:.0135}, green);
+  }
+}
+above = [];
+const names = k => VI[kinds[k][0]], has = k => order.some(o => o.k === k);
+return {cloud:B, glints:S, about:`Phối ${scheme}: chính ${[0,1].filter(has).map(names).join(', ')}; phụ ${names(2)}; điểm ${names(3)}`};
+}
+
+/* ---------- con bay quanh bó: bướm, máy bay hoặc đom đóm ---------- */
+function makeFlyer(hue){
+  const F = cloud(), D = cloud(), kind = pick(['bướm','bướm','máy bay','đom đóm']);
+  const zero = () => 0, dust = (n, spread, pale) => { for(let i = 0; i < n; i++)
+    put(D, [0,0,0], shade(ball(), spread), rnd(), .013*K, rnd() < pale ? WHITE : blend(hue, WHITE, .25), CHARS[Math.floor(rnd()*26)], [0,1,0], false); };
+  if(kind === 'bướm'){
+    for(const s of [-1, 1]) for(const [A, L, W] of [[.62,.25,.085],[-.75,.19,.07]])
+      surface(F, (u,v) => {
+        const e = u*2 - 1, d = L*v, w = e*W*pow(sin(PI*pow(clamp(v,.001,.999), 1.35)), .6);
+        return [s*(.008 + d*cos(A) - w*sin(A)), .015*sin(v*3), d*sin(A) + w*cos(A)];
+      }, {word:'butterfly', size:.0125, delay:zero, color:(u,v) => {
+        const e = max(abs(u*2 - 1), v);
+        return e > .9 ? shade(hue, .42) : rnd() < .06 ? WHITE : blend(blend(hue, WHITE, .5), hue, smooth(.1,.8,e));
+      }});
+    surface(F, (u,v) => { const a = u*TAU, r = .011*sin(PI*clamp(v,.05,.95)); return [cos(a)*r, sin(a)*r, mix(-.09,.1,v)]; },
+      {word:'butterfly', size:.0125, delay:zero, color:() => shade(hue, .35)});
+    dust(1400, 1, .4);
+  } else if(kind === 'máy bay'){
+    const body = [246,248,255], part = (fn, color, size=.0125) => surface(F, fn, {word:'airplane', size, delay:zero, color});
+    const tube = (x, y, z0, z1, r, color) => part((u,v) => {
+      const a = u*TAU, k = r*pow(sin(PI*clamp(v*.86 + .07 + .07*v, .03, .97)), .4);
+      return [x + cos(a)*k, y + sin(a)*k, mix(z0, z1, v)];
+    }, color);
+    tube(0, 0, -.23, .23, .036, (u,v) =>
+      v > .86 && v < .93 && u > .1 && u < .4 ? [40,60,100] :                                       // kính buồng lái
+      v > .2 && v < .82 && (abs(u - .07) < .035 || abs(u - .43) < .035) && Math.floor(v*44) % 2 ? [60,100,160] :   // cửa sổ
+      v < .13 || abs(u - .75) < .16 ? hue : body);
+    for(const s of [-1, 1]){
+      const wing = (root, tip, z, sweep, chord, y, up) => part((u,v) => [s*mix(root, tip, v), y + up*v, z - sweep*v + (u - .5)*chord*(1 - .55*v)], (u,v) => v > .84 ? hue : shade(body, .92));
+      wing(.025, .27, .03, .12, .13, -.012, .03);
+      wing(.015, .1, -.18, .045, .065, .008, .01);
+      tube(s*.115, -.034, -.035, .06, .016, (u,v) => v > .85 ? [70,80,100] : hue);                  // động cơ
+    }
+    part((u,v) => [0, .02 + .1*v, -.175 - .05*v + (u - .5)*.085*(1 - .45*v)], () => hue);           // đuôi đứng
+    dust(1400, .45, .85);
+  } else {
+    const glow = pick([[214,255,110],[255,214,90],hue]);
+    for(let i = 0; i < 30; i++){
+      const id = rnd(), home = [rnd(), rnd(), rnd()];
+      for(let j = 0; j < 26; j++) put(F, shade(norm(ball()), .014), home, id, .012*K, blend(glow, WHITE, .5), 'firefly'[j % 7], [0,1,0], false);
+      put(F, [0,0,0], home, id, .26, glow, '*', [0,1,0], false);                                    // '*' = quầng sáng
+    }
+  }
+  return {F, D, kind};
+}
+
+/* ---------- WebGL ---------- */
+function shader(type, id){
+  const s = gl.createShader(type);
+  gl.shaderSource(s, $(id).textContent.trim()); gl.compileShader(s);
+  if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(id + ': ' + gl.getShaderInfoLog(s));
+  return s;
+}
+const pr = gl.createProgram();
+gl.attachShader(pr, shader(gl.VERTEX_SHADER, 'vs'));
+gl.attachShader(pr, shader(gl.FRAGMENT_SHADER, 'fs'));
+gl.linkProgram(pr);
+if(!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+gl.useProgram(pr);
+const U = {};
+for(const k of ['uVP','uEye','uLight','uT','uTime','uPx','uMaxPt','uMode','uPass']) U[k] = gl.getUniformLocation(pr, k);
+gl.uniform1f(U.uMaxPt, gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1]);
+
+function upload(b){
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const bufs = [], buf = data => { const id = gl.createBuffer(); bufs.push(id); gl.bindBuffer(gl.ARRAY_BUFFER, id); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); };
+  buf(new Float32Array(b.f));
+  [[0,3,0],[1,3,12],[2,2,24]].forEach(([l,n,off]) => { gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 32, off); });
+  buf(new Uint8Array(b.c)); gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+  buf(new Int8Array(b.n));  gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.BYTE, true, 0, 0);
+  return {vao, bufs, count:b.count};
+}
+const parts = [];                                 // {vao, bufs, count, mode}
+let total = '';
+function plant(){
+  const recipe = makeRecipe(), b = makeBouquet(recipe), fl = makeFlyer(recipe.fly);
+  for(const old of parts.splice(0)){ gl.deleteVertexArray(old.vao); old.bufs.forEach(x => gl.deleteBuffer(x)); }
+  parts.push({...upload(b.cloud), mode:0}, {...upload(fl.F), mode:{'bướm':1, 'máy bay':3, 'đom đóm':4}[fl.kind]}, {...upload(fl.D), mode:2}, {...upload(b.glints), mode:5});
+  total = parts.reduce((s,p) => s + p.count, 0).toLocaleString('vi-VN');
+  $('about').textContent = b.about;
+}
+plant();
+
+// atlas 8x4 ô chữ
+const at = document.createElement('canvas'); at.width = 512; at.height = 256;
+const g = at.getContext('2d');
+g.fillStyle = '#000'; g.fillRect(0,0,512,256);
+g.fillStyle = '#fff'; g.font = 'bold 56px Consolas,Menlo,"DejaVu Sans Mono",monospace'; g.textAlign = 'center';
+[...CHARS].forEach((ch,i) => g.fillText(ch, (i%8)*64 + 32, Math.floor(i/8)*64 + 44));
+gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, at);
+gl.generateMipmap(gl.TEXTURE_2D);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LOD, 3);   // mip nhỏ hơn sẽ lem sang chữ bên cạnh
+
+gl.enable(gl.DEPTH_TEST);
+gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+gl.clearColor(.016, .02, .047, 1);
+
+/* ---------- điều khiển ---------- */
+const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const END = 7;
+let yaw = 1.25, pitch = .3, zoom = 0, zoomTo = 0, spin = 0, idleAt = 0;
+let build = calm ? END : 0, dir = 1, time = 0;
+const touch = () => idleAt = performance.now() + 1600;
+const turn = (dx, dy) => { yaw -= dx; pitch = clamp(pitch + dy, -.35, 1.35); touch(); };
+const setZoom = z => { zoomTo = clamp(z, 0, 1); touch(); };
+let fresh = false;                               // true: khi tan hết thì cắm bó mới
+const replay = () => { dir = -1; }, another = () => { dir = -1; fresh = true; };
+
+const fingers = new Map(); let pinch = 0;
+const spread = () => { const [a,b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+canvas.addEventListener('pointerdown', e => {
+  canvas.setPointerCapture(e.pointerId); fingers.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  if(fingers.size === 2) pinch = spread();
+});
+canvas.addEventListener('pointermove', e => {
+  const f = fingers.get(e.pointerId); if(!f) return;
+  const dx = e.clientX - f.x, dy = e.clientY - f.y; f.x = e.clientX; f.y = e.clientY;
+  if(fingers.size === 1){ const k = .006*(1 - .6*zoom); turn(dx*k, dy*k); }
+  else if(fingers.size === 2){ const d = spread(); setZoom(zoomTo + (d - pinch)*.003); pinch = d; }
+});
+for(const t of ['pointerup','pointercancel']) canvas.addEventListener(t, e => fingers.delete(e.pointerId));
+canvas.addEventListener('wheel', e => { e.preventDefault(); setZoom(zoomTo - clamp(e.deltaY, -120, 120)*.0014); }, {passive:false});
+addEventListener('keydown', e => {
+  const act = {ArrowLeft:() => turn(.1,0), ArrowRight:() => turn(-.1,0), ArrowUp:() => turn(0,.08), ArrowDown:() => turn(0,-.08),
+    '+':() => setZoom(zoomTo + .08), '=':() => setZoom(zoomTo + .08), '-':() => setZoom(zoomTo - .08), r:replay, R:replay, n:another, N:another}[e.key];
+  if(act && !e.ctrlKey && !e.metaKey){ e.preventDefault(); act(); }
+});
+$('again').addEventListener('click', replay);
+$('other').addEventListener('click', another);
+
+/* ---------- vẽ ---------- */
+function camera(asp){
+  const f = 1/Math.tan(17.5*deg), near = .05, far = 30;
+  const fit = max(1.95*f, 1.52*f/asp + .5);
+  const dist = fit*pow(2/fit, zoom);
+  const target = [0, mix(-.2, .6, smooth(0,.75,zoom)), 0];
+  const z = [sin(yaw)*cos(pitch), sin(pitch), cos(yaw)*cos(pitch)];
+  const eye = add(target, z, dist), x = norm(cross([0,1,0], z)), y = cross(z, x);
+  const A = f/asp, C = (far + near)/(near - far), E = 2*far*near/(near - far);
+  const tx = -dot(x,eye), ty = -dot(y,eye), tz = -dot(z,eye);
+  const vp = [];
+  for(let i = 0; i < 3; i++) vp.push(A*x[i], f*y[i], C*z[i], -z[i]);
+  vp.push(A*tx, f*ty, C*tz + E, -tz);
+  // đèn đi theo máy quay: trên, hơi lệch trái, phía trước
+  return {vp, eye, f, light:norm(add(add(shade(x,-.35), y, .75), z, .6))};
+}
+let last = performance.now(), frames = 0, mark = last;
+function draw(now){
+  requestAnimationFrame(draw);
+  const dt = min((now - last)/1000, .05); last = now;
+  if(!calm || dir < 0) time += dt;
+  build += dir*dt*(dir < 0 ? 4 : 1);
+  if(build <= 0){ build = 0; dir = 1; if(fresh){ fresh = false; plant(); last = performance.now(); } }
+  build = min(build, END);
+  spin = mix(spin, !calm && !fingers.size && now > idleAt ? .22 : 0, 1 - exp(-dt*3));
+  yaw -= spin*dt;
+  zoom = mix(zoom, zoomTo, 1 - exp(-dt*7));
+
+  const dpr = min(devicePixelRatio || 1, 2), w = Math.round(innerWidth*dpr), h = Math.round(innerHeight*dpr);
+  if(canvas.width !== w || canvas.height !== h){ canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const cam = camera(w/h);
+  gl.uniformMatrix4fv(U.uVP, false, cam.vp);
+  gl.uniform3fv(U.uEye, cam.eye); gl.uniform3fv(U.uLight, cam.light);
+  gl.uniform1f(U.uT, build); gl.uniform1f(U.uTime, time); gl.uniform1f(U.uPx, cam.f*h/2);
+  for(const pass of [0, 1]){
+    gl.uniform1i(U.uPass, pass);
+    pass ? gl.enable(gl.BLEND) : gl.disable(gl.BLEND);
+    for(const p of parts){
+      if(!pass && (p.mode === 2 || p.mode >= 4)) continue;
+      const glow = p.mode >= 4;                  // đom đóm, lấp lánh: cộng sáng, không che thứ phía sau
+      if(glow){ gl.blendFunc(gl.SRC_ALPHA, gl.ONE); gl.depthMask(false); }
+      gl.uniform1i(U.uMode, p.mode); gl.bindVertexArray(p.vao); gl.drawArrays(gl.POINTS, 0, p.count);
+      if(glow){ gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(true); }
+    }
+  }
+  frames++;
+  if(now - mark > 500){ $('stat').textContent = `${total} chữ cái, ${Math.round(frames*1000/(now - mark))} FPS`; mark = now; frames = 0; }
+}
+requestAnimationFrame(draw);
+}
+}
+</script>
+</body>
+</html>
